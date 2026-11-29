@@ -38,6 +38,35 @@ config FTM_TIME_ENGINE_DROP_ACROSS_STEP
         Off, the measurement is used with the last good rate: one taken
         across a 250 us step went through 250 us wrong.
 
+config FTM_TIME_ENGINE_REPHASE
+    bool "Move the session schedule after a refused or failed session"
+    depends on FTM_TIME_ENGINE
+    default y
+    help
+        A busy ESP responder refuses a request for 1 s, which is exactly
+        8 sync intervals, so a refused station comes back at the same
+        point in the other station's cycle and is refused again. With
+        two stations on near-identical clocks that lasted 25-88 s on the
+        bench (11-29). With this on, a session that fails, or takes more
+        than two sync intervals because the driver sat out a comeback,
+        delays the schedule by a random 0-124 ms, and the first session
+        starts at a random point in the interval.
+
+config FTM_TIME_ENGINE_SHORT_BURST
+    bool "Ask for the short FTM burst (logSyncInterval -5 sizing)"
+    depends on FTM_TIME_ENGINE
+    default y
+    help
+        Sizes each session's burst as for logSyncInterval -5 (802.1AS-2020
+        Table 12-3: 16 ms burst, 2.5 ms Min Delta FTM) while sessions still
+        run every 125 ms. Off, the burst matches the 125 ms interval
+        (logSyncInterval -3: 64 ms, 10 ms), as the table gives. A short
+        burst holds the responder for less time per session: on the
+        bench (11-29) one ESP responder served at least 29 sessions/s
+        against about 18, with the same accuracy against wired gPTP
+        (+13 ns sd 32 ns against -20 ns sd 33 ns), and three stations
+        at 8 sessions/s each got 97-99% of their sync intervals.
+
 config FTM_TIME_ENGINE_LATE_REPORT
     bool "Wait 3.5 s for a session's report"
     depends on FTM_TIME_ENGINE

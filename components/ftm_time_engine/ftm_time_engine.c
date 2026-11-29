@@ -43,7 +43,15 @@
 #endif
 
 #define CADENCE_MS 125
-#define LOG_SYNC_INTERVAL -3 /* 125 ms, 802.1AS 12.8.2 */
+/* Burst sizing: -3 matches the 125 ms cadence (802.1AS 12.8.2); the -5
+ * burst holds the responder for less time per session. */
+#if CONFIG_FTM_TIME_ENGINE_SHORT_BURST
+#define LOG_SYNC_INTERVAL -5
+#else
+#define LOG_SYNC_INTERVAL -3
+#endif
+/* A session slower than this sat out at least one comeback. */
+#define SLOW_SESSION_MS (2 * CADENCE_MS)
 #if CONFIG_FTM_TIME_ENGINE_LATE_REPORT
 #define REPORT_TIMEOUT_MS 3500 /* a lost first frame's retry reports ~2.07 s in */
 #else
@@ -337,6 +345,16 @@ static void send(hosted_avb_wifi_time_t *message, uint32_t session,
                        sizeof(*message));
 }
 
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+/* A random point in the sync interval, so that a station refused because
+ * another one's burst held the responder doesn't come back in step with it:
+ * the 1 s comeback is a whole number of intervals. */
+static void rephase(TickType_t *wake) {
+  vTaskDelay(pdMS_TO_TICKS(esp_random() % CADENCE_MS));
+  *wake = xTaskGetTickCount();
+}
+#endif
+
 static void engine_task(void *arg) {
   /* The clock link starts with esp_hosted_avb, the event loop with
    * esp-hosted; wait for both. */
@@ -351,6 +369,9 @@ static void engine_task(void *arg) {
   uint32_t session = 0;
   bool was_associated = false;
   TickType_t wake = xTaskGetTickCount();
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+  rephase(&wake);
+#endif
   for (;;) {
 #if CONFIG_FTM_TIME_ENGINE_KEEP_CADENCE
     /* Slow sessions left the schedule behind: restart it from now rather
@@ -388,6 +409,9 @@ static void engine_task(void *arg) {
     memcpy(config.resp_mac, ap.bssid, 6);
     ulTaskNotifyTake(pdTRUE, 0);
     session++;
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+    TickType_t started = xTaskGetTickCount();
+#endif
     esp_err_t err = esp_wifi_ftm_initiate_session(&config);
     if (err != ESP_OK) {
       ESP_LOGW(TAG, "FTM session: %s", esp_err_to_name(err));
@@ -400,8 +424,15 @@ static void engine_task(void *arg) {
       esp_wifi_ftm_end_session();
       send(&message, session, HOSTED_AVB_WIFI_TIME_NO_REPORT);
       wake = xTaskGetTickCount();
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+      rephase(&wake);
+#endif
       continue;
     }
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+    bool slow = (TickType_t)(xTaskGetTickCount() - started) >
+                pdMS_TO_TICKS(SLOW_SESSION_MS);
+#endif
     wifi_event_ftm_report_t report;
     portENTER_CRITICAL(&s_report_lock);
     report = s_report;
@@ -421,6 +452,10 @@ static void engine_task(void *arg) {
         result = HOSTED_AVB_WIFI_TIME_NO_MAP;
     }
     send(&message, session, result);
+#if CONFIG_FTM_TIME_ENGINE_REPHASE
+    if (slow || report.status != FTM_STATUS_SUCCESS)
+      rephase(&wake);
+#endif
   }
 }
 
