@@ -35,7 +35,7 @@
 #include "hosted_avb_proto.h"
 #include "sdkconfig.h"
 
-#if !CONFIG_ESP_WIFI_ENABLE_FTM_PTP
+#if !CONFIG_ESP_WIFI_ENABLE_FTM_PTP && !CONFIG_ESP_WIFI_ENABLE_FTM_PTP_COMPAT_MODE
 #error "The FTM time engine needs CONFIG_ESP_WIFI_ENABLE_FTM_PTP"
 #endif
 #if !CONFIG_IDF_TARGET_ESP32C6
