@@ -345,6 +345,30 @@ static void send(hosted_avb_wifi_time_t *message, uint32_t session,
                        sizeof(*message));
 }
 
+/* The host's session cadence (HOSTED_AVB_MSG_WIFI_TIME_CADENCE): slow while
+ * its wired link holds time, the default otherwise. */
+#define CADENCE_MAX_MS 10000
+static volatile uint16_t s_cadence_ms = CADENCE_MS;
+
+static void on_cadence(uint32_t msg_id, const uint8_t *data, size_t length,
+                       void *user) {
+  hosted_avb_wifi_time_cadence_t message;
+  if (length < sizeof(message))
+    return;
+  memcpy(&message, data, sizeof(message));
+  if (message.version != HOSTED_AVB_WIFI_TIME_CADENCE_VERSION)
+    return;
+  uint16_t cadence = message.cadence_ms ? message.cadence_ms : CADENCE_MS;
+  if (cadence < CADENCE_MS)
+    cadence = CADENCE_MS;
+  if (cadence > CADENCE_MAX_MS)
+    cadence = CADENCE_MAX_MS;
+  if (cadence != s_cadence_ms) {
+    s_cadence_ms = cadence;
+    ESP_LOGI(TAG, "Sessions every %u ms", (unsigned)cadence);
+  }
+}
+
 #if CONFIG_FTM_TIME_ENGINE_REPHASE
 /* A random point in the sync interval, so that a station refused because
  * another one's burst held the responder doesn't come back in step with it:
@@ -364,6 +388,9 @@ static void engine_task(void *arg) {
   while (esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_FTM_REPORT,
                                     on_ftm_report, NULL) != ESP_OK)
     vTaskDelay(pdMS_TO_TICKS(500));
+  if (hosted_avb_peer_register(HOSTED_AVB_MSG_WIFI_TIME_CADENCE, on_cadence,
+                               NULL) != ESP_OK)
+    ESP_LOGW(TAG, "No cadence handler; sessions stay every %d ms", CADENCE_MS);
   ESP_LOGI(TAG, "FTM time engine ready");
 
   uint32_t session = 0;
@@ -373,14 +400,24 @@ static void engine_task(void *arg) {
   rephase(&wake);
 #endif
   for (;;) {
+    TickType_t period = pdMS_TO_TICKS(s_cadence_ms);
 #if CONFIG_FTM_TIME_ENGINE_KEEP_CADENCE
     /* Slow sessions left the schedule behind: restart it from now rather
      * than catch up back to back. */
     TickType_t now = xTaskGetTickCount();
-    if ((TickType_t)(now - wake) > pdMS_TO_TICKS(CADENCE_MS))
+    if ((TickType_t)(now - wake) > period)
       wake = now;
 #endif
-    vTaskDelayUntil(&wake, pdMS_TO_TICKS(CADENCE_MS));
+    /* A slow standby cadence is slept in steps of the default one, so a
+     * host that asks for the default again (wired time lost, failover) is
+     * served within a step. */
+    while (period > pdMS_TO_TICKS(CADENCE_MS) &&
+           (TickType_t)(xTaskGetTickCount() - wake) + pdMS_TO_TICKS(CADENCE_MS) <
+               period) {
+      vTaskDelay(pdMS_TO_TICKS(CADENCE_MS));
+      period = pdMS_TO_TICKS(s_cadence_ms);
+    }
+    vTaskDelayUntil(&wake, period);
     wifi_ap_record_t ap;
     bool associated = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
     if (associated && !was_associated)
